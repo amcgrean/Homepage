@@ -16,6 +16,13 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [isConnecting, setIsConnecting] = useState(false);
   
+  // GitHub Repositories State
+  const [repos, setRepos] = useState<any[]>([]);
+  const [selectedRepo, setSelectedRepo] = useState<any | null>(null);
+  const [repoContents, setRepoContents] = useState<any[]>([]);
+  const [isLoadingRepos, setIsLoadingRepos] = useState(false);
+  const [isLoadingContents, setIsLoadingContents] = useState(false);
+  
   // AI Image Editing State
   const [sourceImage, setSourceImage] = useState<string | null>(null);
   const [prompt, setPrompt] = useState('');
@@ -38,16 +45,21 @@ export default function App() {
   }, []);
 
   const fetchUser = async () => {
+    console.log("App: Fetching user...");
     try {
-      const apiUrl = `${window.location.origin}/api/github/user`;
-      console.log("Fetching user from:", apiUrl);
-      const res = await fetch(apiUrl);
+      // Use relative path for maximum compatibility
+      const res = await fetch('/api/github/user');
+      console.log("App: User fetch status:", res.status);
       if (res.ok) {
         const data = await res.json();
         setUser(data);
+        fetchRepos(); // Fetch repos after user is authenticated
       } else {
-        const text = await res.text();
-        console.warn("User fetch not ok:", res.status, text);
+        // 401 is expected if not logged in
+        if (res.status !== 401) {
+          const text = await res.text().catch(() => "No body");
+          console.warn(`User fetch failed (${res.status}):`, text);
+        }
         setUser(null);
       }
     } catch (err: any) {
@@ -57,22 +69,81 @@ export default function App() {
     }
   };
 
+  const fetchRepos = async () => {
+    setIsLoadingRepos(true);
+    try {
+      const res = await fetch('/api/github/repos');
+      if (res.ok) {
+        const data = await res.json();
+        setRepos(data);
+        
+        // Automatically look for "decks" repo
+        const decksRepo = data.find((r: any) => r.name.toLowerCase() === 'decks');
+        if (decksRepo) {
+          handleSelectRepo(decksRepo);
+        }
+      }
+    } catch (err) {
+      console.error("Fetch repos error:", err);
+    } finally {
+      setIsLoadingRepos(false);
+    }
+  };
+
+  const handleSelectRepo = async (repo: any) => {
+    setSelectedRepo(repo);
+    setIsLoadingContents(true);
+    try {
+      const res = await fetch(`/api/github/repos/${repo.owner.login}/${repo.name}/contents`);
+      if (res.ok) {
+        const data = await res.json();
+        setRepoContents(Array.isArray(data) ? data : []);
+      }
+    } catch (err) {
+      console.error("Fetch contents error:", err);
+    } finally {
+      setIsLoadingContents(false);
+    }
+  };
+
+  const handleSelectFile = async (file: any) => {
+    if (file.type === 'file' && (file.name.match(/\.(jpg|jpeg|png|gif|webp)$/i))) {
+      // For GitHub images, we need to fetch the raw content or use download_url
+      // But since we need base64 for Gemini, we'll fetch it and convert
+      try {
+        setIsProcessing(true);
+        const res = await fetch(file.download_url);
+        const blob = await res.blob();
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          setSourceImage(reader.result as string);
+          setResultImage(null);
+          setIsProcessing(false);
+        };
+        reader.readAsDataURL(blob);
+      } catch (err) {
+        console.error("Error loading file:", err);
+        setIsProcessing(false);
+      }
+    }
+  };
+
   const handleConnect = async () => {
     setIsConnecting(true);
     try {
-      const apiUrl = `${window.location.origin}/api/auth/github/url`;
-      console.log("Fetching auth URL from:", apiUrl);
-      const res = await fetch(apiUrl);
+      const res = await fetch('/api/auth/github/url');
       if (!res.ok) {
-        throw new Error(`Failed to get auth URL: ${res.status}`);
+        const errorText = await res.text().catch(() => "Unknown error");
+        throw new Error(`Server error (${res.status}): ${errorText}`);
       }
-      const { url } = await res.json();
-      if (!url) throw new Error("No URL returned from server");
-      console.log("Opening OAuth URL:", url);
-      window.open(url, 'github_oauth', 'width=600,height=700');
+      const data = await res.json();
+      if (!data.url) throw new Error("No authorization URL returned from server");
+      
+      console.log("Opening GitHub OAuth:", data.url);
+      window.open(data.url, 'github_oauth', 'width=600,height=700');
     } catch (err: any) {
       console.error("Auth URL error:", err.message || err);
-      alert(`Connection error: ${err.message || "Unknown error"}`);
+      alert(`Connection failed: ${err.message}`);
     } finally {
       setIsConnecting(false);
     }
@@ -306,7 +377,7 @@ export default function App() {
               </section>
             </div>
 
-            {/* Right Column: Profile & Presets */}
+            {/* Right Column: Profile & Repositories */}
             <div className="lg:col-span-5 space-y-8">
               <section className="glass rounded-3xl p-8 space-y-6">
                 <div className="flex items-center gap-4">
@@ -322,7 +393,61 @@ export default function App() {
                   </div>
                 </div>
                 
-                <div className="space-y-2">
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-bold uppercase tracking-widest text-zinc-400">Repositories</p>
+                    {isLoadingRepos && <Loader2 className="w-3 h-3 animate-spin text-zinc-400" />}
+                  </div>
+                  
+                  <div className="max-h-40 overflow-y-auto space-y-1 pr-2 custom-scrollbar">
+                    {repos.map((repo) => (
+                      <button
+                        key={repo.id}
+                        onClick={() => handleSelectRepo(repo)}
+                        className={`w-full text-left px-3 py-2 rounded-lg text-sm transition-colors ${selectedRepo?.id === repo.id ? 'bg-black text-white' : 'hover:bg-zinc-100'}`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="truncate font-medium">{repo.name}</span>
+                          {repo.private && <span className="text-[10px] opacity-50 uppercase">Private</span>}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {selectedRepo && (
+                  <div className="space-y-4 pt-4 border-t border-zinc-100">
+                    <div className="flex items-center justify-between">
+                      <p className="text-xs font-bold uppercase tracking-widest text-zinc-400">
+                        {selectedRepo.name} Contents
+                      </p>
+                      {isLoadingContents && <Loader2 className="w-3 h-3 animate-spin text-zinc-400" />}
+                    </div>
+                    
+                    <div className="max-h-60 overflow-y-auto space-y-1 pr-2 custom-scrollbar">
+                      {repoContents.length === 0 ? (
+                        <p className="text-xs text-zinc-400 italic">No files found or loading...</p>
+                      ) : (
+                        repoContents.map((file) => {
+                          const isImage = file.name.match(/\.(jpg|jpeg|png|gif|webp)$/i);
+                          return (
+                            <button
+                              key={file.sha}
+                              onClick={() => handleSelectFile(file)}
+                              disabled={!isImage && file.type !== 'dir'}
+                              className={`w-full text-left px-3 py-2 rounded-lg text-sm flex items-center gap-2 transition-colors ${isImage ? 'hover:bg-zinc-100' : 'opacity-40 cursor-not-allowed'}`}
+                            >
+                              {isImage ? <ImageIcon className="w-3 h-3" /> : <Loader2 className="w-3 h-3" />}
+                              <span className="truncate">{file.name}</span>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                )}
+                
+                <div className="space-y-2 pt-4 border-t border-zinc-100">
                   <p className="text-xs font-bold uppercase tracking-widest text-zinc-400">Quick Actions</p>
                   <div className="grid grid-cols-2 gap-3">
                     <button 
@@ -347,28 +472,6 @@ export default function App() {
                       <Download className="w-4 h-4" />
                       Download
                     </button>
-                  </div>
-                </div>
-
-                <div className="space-y-4">
-                  <p className="text-xs font-bold uppercase tracking-widest text-zinc-400">Style Presets</p>
-                  <div className="flex flex-wrap gap-2">
-                    {[
-                      'Cyberpunk neon style',
-                      'Minimalist line art',
-                      'Oil painting masterpiece',
-                      'Vibrant pop art',
-                      'Vintage polaroid',
-                      '3D clay render'
-                    ].map((style) => (
-                      <button
-                        key={style}
-                        onClick={() => setPrompt(style)}
-                        className="px-4 py-2 bg-white border border-zinc-200 rounded-full text-sm hover:border-black transition-colors"
-                      >
-                        {style}
-                      </button>
-                    ))}
                   </div>
                 </div>
               </section>

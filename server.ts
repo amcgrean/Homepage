@@ -3,11 +3,16 @@ import { createServer as createViteServer } from "vite";
 import axios from "axios";
 import cookieParser from "cookie-parser";
 import path from "path";
+import { fileURLToPath } from "url";
 import dotenv from "dotenv";
 
 dotenv.config();
 
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
 async function startServer() {
+  console.log("Starting server on port 3000...");
   const app = express();
   const PORT = 3000;
 
@@ -25,6 +30,12 @@ async function startServer() {
 
   app.get("/api/auth/github/url", (req, res) => {
     const appUrl = process.env.APP_URL || "";
+    // Ensure we have a valid URL
+    if (!appUrl) {
+      console.error("APP_URL is not set in environment");
+      return res.status(500).json({ error: "Server configuration error: APP_URL missing" });
+    }
+    
     const redirectUri = `${appUrl.replace(/\/$/, "")}/auth/github/callback`;
     
     console.log("Generating Auth URL with redirectUri:", redirectUri);
@@ -98,6 +109,36 @@ async function startServer() {
       res.json(userResponse.data);
     } catch (error) {
       res.status(500).json({ error: "Failed to fetch user" });
+    }
+  });
+
+  app.get("/api/github/repos", async (req, res) => {
+    const token = req.cookies.github_token;
+    if (!token) return res.status(401).json({ error: "Not authenticated" });
+
+    try {
+      const reposResponse = await axios.get("https://api.github.com/user/repos?sort=updated&per_page=100", {
+        headers: { Authorization: `token ${token}` },
+      });
+      res.json(reposResponse.data);
+    } catch (error) {
+      res.status(500).json({ error: "Failed to fetch repositories" });
+    }
+  });
+
+  app.get("/api/github/repos/:owner/:repo/contents", async (req, res) => {
+    const token = req.cookies.github_token;
+    if (!token) return res.status(401).json({ error: "Not authenticated" });
+    const { owner, repo } = req.params;
+    const path = req.query.path as string || "";
+
+    try {
+      const contentsResponse = await axios.get(`https://api.github.com/repos/${owner}/${repo}/contents/${path}`, {
+        headers: { Authorization: `token ${token}` },
+      });
+      res.json(contentsResponse.data);
+    } catch (error) {
+      res.status(500).json({ error: "Failed to fetch repository contents" });
     }
   });
 
