@@ -1,0 +1,5 @@
+{
+  "name": "GitHub AI Studio",
+  "description": "Connect your GitHub account and use Gemini 2.5 Flash Image to edit your profile or repository images with AI.",
+  "requestFramePermissions": []
+}
